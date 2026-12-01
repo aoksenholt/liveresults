@@ -2,14 +2,26 @@
 date_default_timezone_set("Europe/Oslo");
 header('Content-Type: text/html; charset=utf-8');
 
-$lang = "no";
-if (isset($_GET['lang']))
-  $lang = $_GET['lang'];
+$lang = $_GET['lang'] ?? "no";
+if (!is_string($lang) || !preg_match('/\A[a-z]{2}\z/', $lang) || !is_file(__DIR__ . "/templates/emmalang_$lang.php")) {
+  http_response_code(400);
+  exit("Invalid language.");
+}
 $isEmmaComp = isset($_GET['emma']);
 $isTime4oComp = isset($_GET['time4o']);
 $isLiveResComp = (!$isEmmaComp && !$isTime4oComp);
-$isSpeaker = isset($_GET['speaker']);
-$compID = $_GET['comp'];
+$isSpeaker = !$isEmmaComp && isset($_GET['speaker']);
+$compID = $_GET['comp'] ?? null;
+if (!is_string($compID) || ($isLiveResComp
+    ? !preg_match('/\A[0-9]+\z/', $compID) || (int)$compID > 2147483647
+    : !preg_match('/\A[A-Za-z0-9_-]+\z/', $compID))) {
+  http_response_code(400);
+  exit("Invalid competition ID.");
+}
+if ((isset($_GET['class']) && !is_string($_GET['class'])) || (isset($_GET['club']) && !is_string($_GET['club']))) {
+  http_response_code(400);
+  exit("Invalid class or club.");
+}
 $Time4oID = "";
 $LiveResID = "";
 $timeZone = "Europe/Oslo";
@@ -22,15 +34,17 @@ include_once("templates/config.php");
 $isLocal = ($_SERVER['HTTP_HOST'] == 'localhost' || $_SERVER['SERVER_NAME'] == 'localhost');
 
 if ($isEmmaComp) {
-  $url = "https://liveresultat.orientering.se/api.php?method=getcompetitioninfo&comp=" . $compID;
+  $url = "https://api.orienteering.services/competitions/" . rawurlencode($compID);
   $json = file_get_contents($url);
-  $json = preg_replace('/[[:cntrl:]]/', '', $json);
-  $json = str_replace('"O"', 'O', $json);
-  $currentComp = json_decode($json, true);
+  $currentComp = $json === false ? null : json_decode($json, true);
+  if (!isset($currentComp["name"], $currentComp["date"], $currentComp["organizer"], $currentComp["timediff"])) {
+    http_response_code(502);
+    exit("Unable to load Emma competition information.");
+  }
   $compName = $currentComp["name"];
   $compDate = $currentComp["date"];
-  $eventTimeZoneDiff = $currentComp["timediff"];
-  $timeZone = getTimeZone($eventTimeZoneDiff);
+  $eventTimeZoneDiff = (int)$currentComp["timediff"];
+  $timeZone = !empty($currentComp["timezone"]) ? $currentComp["timezone"] : getTimeZone($eventTimeZoneDiff);
   $organizer = $currentComp["organizer"];
   $showInfo = false;
   $showEcardTimes = false;
@@ -47,7 +61,7 @@ if ($isEmmaComp) {
   $indexRef = "index.php?emma&lang=" . $lang;
   $CHARSET = 'utf-8';
 } else if ($isTime4oComp) {
-  $url = "https://center.time4o.com/api/v1/race/" . $compID;
+  $url = "https://center.time4o.com/api/v1/race/" . rawurlencode($compID);
   $json = file_get_contents($url);
   $data = json_decode($json, true);
   $currentComp = $data["data"];
@@ -208,7 +222,7 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
     <script>
       window.addEventListener('load', function() {
         if (typeof fathom !== 'undefined') {
-          fathom.trackEvent('<?= addslashes($compName) ?>' + ' [' + '<?= $compID ?>' + ']');
+          fathom.trackEvent(<?= json_encode("$compName [$compID]", JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>);
         };
       });
     </script>
@@ -295,14 +309,14 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
         } catch (error) {}
       <?php } ?>
 
-      res = new LiveResults.AjaxViewer(<?= ($isLocal ? "true" : "false") ?>, "<?= $compID ?>", "<?= $lang ?>",
+      res = new LiveResults.AjaxViewer(<?= ($isLocal ? "true" : "false") ?>, <?= json_encode($compID, JSON_HEX_TAG) ?>, <?= json_encode($lang) ?>,
         "divClasses", "divLastPassings", "resultsHeader", "divResults", "txtResetSorting",
         Resources, <?= $isMultiDayEvent ?>, <?= (($isSingleClass || $isSingleClub) ? "true" : "false") ?>,
         "setAutomaticUpdateText", "setCompactViewText", runnerStatus, false, "",
         <?= ($isEmmaComp ? "true" : "false") ?>, <?= ($isTime4oComp ? "true" : "false") ?>);
 
       <?php if ($isTime4oComp && $LiveResID) { ?>
-        res.LiveResID = <?= $LiveResID ?>;
+        res.LiveResID = <?= (int)$LiveResID ?>;
       <?php } ?>
 
       <?php if ($isSpeaker) { ?>
@@ -322,11 +336,11 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
 
       <?php if ($isSingleClass) { ?>
         setTimeout(function() {
-          res.chooseClass('<?= $singleClass ?>');
+          res.chooseClass(<?= json_encode($singleClass, JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>);
         }, 500);
       <?php } else if ($isSingleClub) { ?>
         setTimeout(function() {
-          res.viewClubResults('<?= $singleClub ?>');
+          res.viewClubResults(<?= json_encode($singleClub, JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>);
         }, 500);
       <?php } else { ?>
         $("#divClasses").html("<?= $_LOADINGCLASSES ?>...");
@@ -351,7 +365,7 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
       // Set date and time zone
       res.compDate = "<?= $compDate ?>";
       res.eventTimeZoneDiff = <?= $eventTimeZoneDiff ?>;
-      res.timeZone = "<?= $timeZone ?>";
+      res.timeZone = <?= json_encode($timeZone, JSON_HEX_TAG) ?>;
 
       // Insert comp name
       var compName = "<?= addslashes($compName) ?>";
@@ -618,11 +632,11 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
       }
 
       <?php if ($LiveResID != "") { ?>
-        var url = 'followfull.php?comp=<?= $LiveResID ?>';
+        var url = 'followfull.php?comp=<?= rawurlencode($LiveResID) ?>';
       <?php } else if ($isEmmaComp) { ?>
-        var url = 'followfull.php?emma&comp=<?= $compID ?>';
+        var url = 'followfull.php?emma&comp=<?= rawurlencode($compID) ?>';
       <?php } else { ?>
-        var url = 'followfull.php?time4o&comp=<?= $compID ?>';
+        var url = 'followfull.php?time4o&comp=<?= rawurlencode($compID) ?>';
       <?php } ?>
       <?php if ($lang != 'no') { ?>
         url += '&lang=<?= $lang ?>';
@@ -694,9 +708,9 @@ echo ("<?xml version=\"1.0\" encoding=\"$CHARSET\" ?>\n");
                     <input type="text" id="searchBib" placeholder="Startno..." size="3em"> <span id="searchRunner">Ukjent startnummer</span>
                   </td>
                   <td align="right">
-                    <a href="radio.php?code=0&posttime=999&pretime=999&comp=<?= $LiveResID ?>"><?= $_START ?></a> |
-                    <a href="radio.php?code=-1&comp=<?= $LiveResID ?>">Melde</a> |
-                    <a href="radio.php?code=1000&comp=<?= $LiveResID ?>"><?= $_CONTROLFINISH ?></a> |
+                    <a href="radio.php?code=0&amp;posttime=999&amp;pretime=999&amp;comp=<?= rawurlencode($LiveResID) ?>"><?= $_START ?></a> |
+                    <a href="radio.php?code=-1&amp;comp=<?= rawurlencode($LiveResID) ?>">Melde</a> |
+                    <a href="radio.php?code=1000&amp;comp=<?= rawurlencode($LiveResID) ?>"><?= $_CONTROLFINISH ?></a> |
                     <a href="https://time.is/Oslo" id="time_is_link" rel="nofollow" style="text-decoration: none; color: #FFF"></a><span id="Oslo_z71e"></span>
                   </td>
                 </tr>
